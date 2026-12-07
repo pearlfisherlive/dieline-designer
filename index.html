@@ -57,6 +57,8 @@
   select, input[type=text], textarea { width: 100%; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; color: var(--text); padding: 9px 10px; font: inherit; font-size: 14px; margin: 6px 0 16px; }
   textarea { resize: vertical; min-height: 64px; margin-bottom: 4px; }
   #reportWhat { margin: 8px 0 16px; }
+  .drive-tip { font-size: 12px; color: var(--muted); margin-top: 12px; line-height: 1.5; }
+  .drive-tip a { color: var(--accent); }
   label.f { font-size: 12px; color: var(--muted); }
   .hide { display: none !important; }
 
@@ -172,6 +174,7 @@
       <div class="drop" id="drop">
         <button class="btn primary big" id="chooseBtn">Open .ai or .pdf</button>
         <p>or drop the file here</p>
+        <p class="drive-tip" id="driveTip">File on <b>Google Drive</b> and Chrome says it “contains system files”? Drag the file here from File Explorer, or <a href="#" id="onceLink">open it without live updates</a>.</p>
       </div>
       <div class="err hide" id="err"></div>
       <div class="recent hide" id="recentBox"><h2>Recent files</h2><div id="recent"></div></div>
@@ -3154,7 +3157,7 @@ async function processFile(f, first, g) {
   if (stale()) return;
   postTexture(fullUrl);
   const t = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  setStatus(handle ? `⚡ Live: save in Illustrator to update · ${t} (${(tQuick / 1000).toFixed(1)} s)` : `Loaded ${t} · live updates need Chrome or Edge`, handle ? "on" : "");
+  setStatus(handle ? `⚡ Live: save in Illustrator to update · ${t} (${(tQuick / 1000).toFixed(1)} s)` : (canWatch ? `Opened ${t} without live updates · after a save in Illustrator, drop the file here again` : `Loaded ${t} · live updates need Chrome or Edge`), handle ? "on" : "");
 }
 async function readNow(first) {
   if (reading === gen) { again = true; return; }   // (a read of an older file / artboard is let run out: it stops by itself)
@@ -3216,9 +3219,14 @@ async function choose() {
   if (canWatch) {
     let h;
     try { [h] = await window.showOpenFilePicker({ types: [{ description: "Illustrator or PDF file", accept: { "application/illustrator": [".ai"], "application/pdf": [".pdf"] } }], excludeAcceptAllOption: false }); }
-    catch { return; }                                // cancelled
+    catch (e) { if (e && e.name === "AbortError") return; return chooseOnce(); }   // (cancelled; anything else: the plain picker)
     return useHandle(h);
   }
+  chooseOnce();
+}
+// the browser's plain file picker: opens any file, but only once (no live updates). Chrome's live picker refuses some
+// folders as "system files" - Google Drive for desktop (G:) is one - and this one doesn't.
+function chooseOnce() {
   const inp = Object.assign(document.createElement("input"), { type: "file", accept: ".ai,.pdf" });
   inp.onchange = () => inp.files[0] && useFile(inp.files[0]);
   inp.click();
@@ -3720,6 +3728,8 @@ $("reportOk").onclick = async () => {
 };
 
 $("chooseBtn").onclick = choose;
+$("onceLink").onclick = e => { e.preventDefault(); e.stopPropagation(); chooseOnce(); };
+if (!canWatch) $("driveTip").classList.add("hide");
 $("changeBtn").onclick = choose;
 $("screenBtn").onclick = async () => {
   const w = window.open("", "", "popup,width=1400,height=900");
