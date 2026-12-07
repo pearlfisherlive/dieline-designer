@@ -54,7 +54,9 @@
   .ritem:hover { background: var(--panel-2); border-color: var(--border); }
   .spinner { width: 34px; height: 34px; border-radius: 50%; border: 3px solid var(--border); border-top-color: var(--accent); margin: 0 auto 16px; animation: spin 1s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  select, input[type=text] { width: 100%; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; color: var(--text); padding: 9px 10px; font: inherit; font-size: 14px; margin: 6px 0 16px; }
+  select, input[type=text], textarea { width: 100%; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; color: var(--text); padding: 9px 10px; font: inherit; font-size: 14px; margin: 6px 0 16px; }
+  textarea { resize: vertical; min-height: 64px; margin-bottom: 4px; }
+  #reportWhat { margin: 8px 0 16px; }
   label.f { font-size: 12px; color: var(--muted); }
   .hide { display: none !important; }
 
@@ -153,6 +155,7 @@
   <div class="actions">
     <button class="btn" id="authBtn" title="Sign in with your Pearlfisher Google account to use the shared cutter library">Sign in with Google</button>
     <button class="btn hide" id="fixBtn" title="The box folds wrong? Show which lines fold and fix them">Fix folds</button>
+    <button class="btn hide" id="reportBtn" title="The box doesn't fold right? Send this file to be fixed in the Dieline Studio">Report a fold problem</button>
     <button class="btn primary hide" id="saveBtn" title="Save your fixes so this cutter folds right for every designer">Save to library</button>
     <button class="btn hide" id="screenBtn" title="Open the 3D view in its own window for your second monitor">Second screen ↗</button>
     <button class="btn hide" id="changeBtn">Change file</button>
@@ -287,6 +290,22 @@
       <button class="btn primary" id="saveOk">Save to library</button>
       <button class="btn" id="saveCancel">Not now</button>
       <div class="err hide" id="saveErr"></div>
+    </div>
+  </div>
+
+  <div class="modal hide" id="reportAsk">
+    <div class="card">
+      <h1 id="reportTitle">Doesn't fold right?</h1>
+      <p class="lead" id="reportLead"></p>
+      <div id="reportForm">
+        <label class="f" for="reportNote">What's wrong? (optional)</label>
+        <textarea id="reportNote" maxlength="2000" rows="3" placeholder="e.g. the lid folds inwards, a side flap is missing, the base doesn't close"></textarea>
+        <p class="note" id="reportWhat"></p>
+        <button class="btn primary" id="reportOk">Send</button>
+        <button class="btn" id="reportCancel">Cancel</button>
+      </div>
+      <button class="btn primary hide" id="reportClose">OK</button>
+      <div class="err hide" id="reportErr"></div>
     </div>
   </div>
 </main>
@@ -2485,6 +2504,11 @@ async function accessToken() {
   return session.access_token;
 }
 const WEB_ADDRESS = "https://pearlfisherlive.github.io/dieline-designer/";
+// Designers do not fix or save cutters for now (Jody, 2026-12-07): the Dieline Studio does, so what goes into the
+// library is checked. Here: the library's folds are USED, and a box that folds wrong is REPORTED (Report a fold problem
+// sends the file to the Studio's inbox). true = Fix folds, Save to library and linking a library cutter by hand again.
+const EDITING = false;
+const ADMIN = "Jody";                                // who fixes reported cutters in the Studio
 function signIn() {
   if (!AUTH_BASE) { authError = "This copy of the app has no shared library set. Open " + WEB_ADDRESS; return showAuth(); }
   if (location.protocol === "file:") { authError = "Sign in needs the Designer opened from its web address: " + WEB_ADDRESS; return showAuth(); }
@@ -2624,7 +2648,12 @@ function showLibrary() {
               `Click to see the nearest library cutters or use one's folds. Library: ${where}`;
   }
   p.style.cursor = "pointer";
-  $("saveBtn").classList.toggle("hide", !s.dirty);
+  if (!EDITING) {                                   // (information only: no list of near cutters to link by hand)
+    p.style.cursor = "default";
+    p.textContent = p.textContent.replace(/ ▾$/, "");
+    if (!match) p.title = `Not in the library yet. If it doesn't fold right, use Report a fold problem and ${ADMIN} adds it.`;
+  }
+  $("saveBtn").classList.toggle("hide", !EDITING || !s.dirty);
 }
 const sgn = v => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(1) + "%";
 const nearText = n => `shape ${Math.round(n.shape * 100)}% alike, size ${sgn(n.long)} × ${sgn(n.short)}, area ${sgn(n.area)}`;
@@ -2702,7 +2731,7 @@ function showCompare() {
   [...$("nearList").children].forEach((el, i) => el.classList.toggle("cur", i === cmpSel));
 }
 async function openNearby() {
-  if (!fp) return;
+  if (!fp || !EDITING) return;
   $("nearAsk").classList.remove("hide");
   $("nearList").innerHTML = '<div class="muted">Looking…</div>'; $("cmpA").innerHTML = $("cmpB").innerHTML = "";
   try { nearby = await lib.nearby(fp, 10); } catch {}
@@ -3104,7 +3133,7 @@ async function processFile(f, first, g) {
   if (changed) {
     await newCutter(r, hash, g);
     if (stale()) return;
-    cutterHash = hash; texture = quickUrl;
+    cutterHash = hash; texture = quickUrl; showReported();
     await loadViewers();
     if (stale()) return;
     if (fixing) { vb = null; lines = straightLines(); drawFlat(); }
@@ -3162,7 +3191,8 @@ async function watch(h) {
 function opened(name) {
   artboard = 0; lastRead = null; thumbs.clear(); $("abBtn").classList.add("hide"); $("boardAsk").classList.add("hide");
   $("layBtn").classList.add("hide"); $("layAsk").classList.add("hide"); $("cutBtn").classList.add("hide"); $("layerAsk").classList.add("hide");
-  for (const id of ["fileBar", "changeBtn", "fixBtn"]) $(id).classList.remove("hide");
+  for (const id of ["fileBar", "changeBtn", EDITING ? "fixBtn" : "reportBtn"]) $(id).classList.remove("hide");
+  showReported();
   $("screenBtn").classList.toggle("hide", !handle);
   $("fileName").textContent = "📄 " + name; $("fileName").title = name;
 }
@@ -3599,6 +3629,96 @@ $("saveOk").onclick = async () => {
   finally { $("saveOk").disabled = false; }
 };
 
+// ---------------------------------------------------------------- Report a fold problem
+// Sends the ORIGINAL file, a picture of the 3D view, the designer's note and what the app read to the Studio's inbox
+// (library/phase3.sql: table cutter_reports + private bucket dieline-reports under <id>/). Who sent it is stamped by
+// the database from the signed-in account. Designers can add a report only: they can't read or change any.
+const REPORT_BUCKET = "dieline-reports", REPORT_MAX = 50 * 1024 * 1024;   // (the bucket's limit)
+const REPORTED = "dieline-designer-reported";
+const mb = n => (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + " MB";
+const reportedAt = () => { try { return (JSON.parse(localStorage.getItem(REPORTED) || "{}"))[file.name + "@" + artboard + "@" + cutterHash] || null; } catch { return null; } };
+function showReported() {
+  const at = file && cutterHash ? reportedAt() : null;
+  $("reportBtn").textContent = at ? "Reported ✓" : "Report a fold problem";
+  $("reportBtn").title = at ? `Sent to ${ADMIN} on ${new Date(at).toLocaleString()}. Click to send it again.` : "The box doesn't fold right? Send this file to be fixed in the Dieline Studio";
+}
+// a picture of the 3D view as the designer sees it (the viewer is same-origin: srcdoc), at most 1600 px wide
+function viewPicture() {
+  try {
+    const c = $("viewer").contentDocument.querySelector("canvas");
+    if (!c || !c.width) return null;
+    const k = Math.min(1, 1600 / c.width), o = Object.assign(document.createElement("canvas"), { width: Math.round(c.width * k), height: Math.round(c.height * k) });
+    const g = o.getContext("2d"); g.fillStyle = "#0e1117"; g.fillRect(0, 0, o.width, o.height); g.drawImage(c, 0, 0, o.width, o.height);
+    return new Promise(res => o.toBlob(res, "image/jpeg", 0.85));
+  } catch { return null; }
+}
+async function storagePut(path, body, type) {
+  const t = await accessToken();
+  if (!t) throw new Error("you are not signed in");
+  const r = await fetch(`${AUTH_BASE}/storage/v1/object/${REPORT_BUCKET}/${path.split("/").map(encodeURIComponent).join("/")}`,
+    { method: "POST", headers: { apikey: AUTH_KEY, Authorization: "Bearer " + t, "Content-Type": type || "application/octet-stream", "x-upsert": "false" }, body });
+  if (!r.ok) throw new Error(`file upload ${r.status}: ${(await r.text()).slice(0, 160)}`);
+}
+function askReport() {
+  if (!file) return;
+  const size = file.size, big = size > REPORT_MAX;
+  $("reportAsk").classList.remove("hide"); $("reportErr").classList.add("hide");
+  $("reportForm").classList.remove("hide"); $("reportClose").classList.add("hide");
+  $("reportTitle").textContent = "Doesn't fold right?";
+  $("reportLead").textContent = `Send this file to ${ADMIN}. ${ADMIN} fixes the cutter in the Dieline Studio, and from then on it folds right for every designer, you included.`;
+  $("reportWhat").innerHTML = (big
+    ? `“${esc(file.name)}” is too big to send (${mb(size)}; the most is ${mb(REPORT_MAX)}). Your report and a picture of the 3D view are sent, and ${ADMIN} will ask you for the file.`
+    : `A copy of “${esc(file.name)}” (${mb(size)}) and a picture of the 3D view are sent.`) +
+    ` Sent as <b>${esc((session && session.email) || "you")}</b>.`;
+  $("reportOk").disabled = false; $("reportOk").textContent = "Send";
+  $("reportNote").focus();
+}
+$("reportBtn").onclick = askReport;
+$("reportCancel").onclick = $("reportClose").onclick = () => $("reportAsk").classList.add("hide");
+$("reportOk").onclick = async () => {
+  const err = m => { $("reportErr").textContent = m; $("reportErr").classList.remove("hide"); };
+  $("reportErr").classList.add("hide");
+  if (!AUTH_BASE) return err("This copy of the app has no shared library set.");
+  $("reportOk").disabled = true;
+  try {
+    const f = handle ? await handle.getFile() : file;              // (the file as it is saved now)
+    const id = crypto.randomUUID(), safe = f.name.replace(/[^A-Za-z0-9._-]+/g, "_").slice(-150) || "file";
+    let file_path = null, view_path = null;
+    if (f.size <= REPORT_MAX) {
+      $("reportOk").textContent = `Sending ${mb(f.size)}…`;
+      await storagePut(`${id}/${safe}`, f, f.type || "application/octet-stream");
+      file_path = `${id}/${safe}`;
+    }
+    const pic = await viewPicture();
+    if (pic) { try { await storagePut(`${id}/3d-view.jpg`, pic, "image/jpeg"); view_path = `${id}/3d-view.jpg`; } catch (e) { console.warn("report picture:", e.message); } }
+    const s = getSet(), fs0 = getFileSet();
+    const details = {
+      artboard, page: fs0.page ?? null, cutter_layer: fs0.cutterLayer ?? null, cutter_from: (lastRead && lastRead.cutterFrom) || null,
+      lay: s.lay ?? null, twin_side: s.twin_side ?? null,
+      panels: net ? net.faces.length : null, folds: net ? net.hinges.length : null,
+      library: match ? { id: match.entry.id, name: match.entry.name, version: match.entry.version, score: Math.round(match.score * 1000) / 1000 } : null,
+      nearest: !match && nearby[0] ? { id: nearby[0].entry.id, name: nearby[0].entry.name, shape: Math.round(nearby[0].shape * 1000) / 1000 } : null,
+      view: { rotate_deg: s.rotate_deg ?? null, bottom_piece: s.bottom_piece ?? null, orient: s.orient ?? null, fold_overrides: s.fold_overrides || {} },
+      fp: fp || null, file_modified: new Date(f.lastModified).toISOString(), app: navigator.userAgent.slice(0, 200)
+    };
+    const t = await accessToken();
+    if (!t) throw new Error("you are not signed in");
+    const r = await fetch(`${AUTH_BASE}/rest/v1/cutter_reports`, { method: "POST",
+      headers: { apikey: AUTH_KEY, Authorization: "Bearer " + t, "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify({ id, file_name: f.name.slice(0, 255), file_size: f.size, file_path, view_path, note: $("reportNote").value.trim().slice(0, 2000) || null, details }) });
+    if (!r.ok) throw new Error(`report ${r.status}: ${(await r.text()).slice(0, 160)}`);
+    try { const all = JSON.parse(localStorage.getItem(REPORTED) || "{}"); all[file.name + "@" + artboard + "@" + cutterHash] = Date.now(); localStorage.setItem(REPORTED, JSON.stringify(all)); } catch {}
+    showReported();
+    $("reportNote").value = "";
+    $("reportForm").classList.add("hide"); $("reportClose").classList.remove("hide");
+    $("reportTitle").textContent = "Sent ✓";
+    $("reportLead").textContent = (file_path ? "" : `The file was too big to send: ${ADMIN} will ask you for it. `) +
+      `Thanks. Once ${ADMIN} has fixed this cutter, it folds right by itself the next time you open the file.`;
+  } catch (e) {
+    err("Couldn't send the report: " + e.message);
+  } finally { $("reportOk").disabled = false; $("reportOk").textContent = "Send"; }
+};
+
 $("chooseBtn").onclick = choose;
 $("changeBtn").onclick = choose;
 $("screenBtn").onclick = async () => {
@@ -3609,9 +3729,9 @@ $("screenBtn").onclick = async () => {
   cutterHash = null; readNow(false);
 };
 $("browserNote").innerHTML = (canWatch
-  ? "Your artwork is read on this computer only; only the cutter's shape and your fold fixes go to the library."
+  ? `Your artwork is read on this computer only. It is sent only if you choose <b>Report a fold problem</b>: then a copy goes to ${ADMIN} to fix the cutter.`
   : "<b>This browser can't watch a file for saves.</b> Open this page in <b>Chrome or Edge</b> for live updates; here you can still open a file once.");
-lib.sync().catch(() => {});
+if (EDITING) lib.sync().catch(() => {});
 showRecent();
 // sign-in state, and why a sign-in did not work (e.g. not a Pearlfisher account)
 showAuth();
