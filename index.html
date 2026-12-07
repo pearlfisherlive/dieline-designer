@@ -35,6 +35,11 @@
   body.fixing iframe { left: 56%; width: 44%; }
   .center { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; overflow: auto; }
   .card { width: min(580px, 100%); background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 28px; }
+  /* sign-in gate: the app is for signed-in Pearlfisher accounts only; it covers everything until then */
+  .gate { position: fixed; inset: 0; z-index: 1000; background: var(--bg); display: flex; align-items: center; justify-content: center; padding: 24px; }
+  .gate .brand { margin-bottom: 18px; }
+  .gate .card { width: min(460px, 100%); }
+  .gate .err { margin-top: 14px; }
   .card h1 { margin: 0 0 6px; font-size: 22px; }
   .lead { margin: 0 0 22px; color: var(--muted); font-size: 14px; line-height: 1.5; }
   .drop { border: 2px dashed var(--border); border-radius: 14px; padding: 34px 20px; text-align: center; transition: border-color .15s, background .15s; }
@@ -125,6 +130,16 @@
 </style>
 </head>
 <body>
+<!-- shown from the first moment (no flash of the app); hidden once a Pearlfisher account is signed in -->
+<div class="gate" id="gate">
+  <div class="card">
+    <div class="brand"><span class="dot"></span>Dieline Designer</div>
+    <h1>Sign in to start</h1>
+    <p class="lead" id="gateText">Use your Pearlfisher Google account. The cutter library is shared by the whole team, so the app needs to know who is saving.</p>
+    <button class="btn primary big" id="gateBtn">Sign in with Google</button>
+    <div class="err hide" id="gateErr"></div>
+  </div>
+</div>
 <header>
   <div class="brand"><span class="dot"></span>Dieline Designer</div>
   <div class="file hide" id="fileBar">
@@ -2449,23 +2464,30 @@ const takeSignIn = async () => {
   if (h.has("error")) { authError = h.get("error_description") || h.get("error"); return; }
   const s = { access_token: h.get("access_token"), refresh_token: h.get("refresh_token"), expires_at: Date.now() / 1000 + (+h.get("expires_in") || 3600) };
   try { const r = await authApi("user", { headers: { Authorization: "Bearer " + s.access_token } }); if (r.ok) s.email = (await r.json()).email || ""; } catch {}
+  // Pearlfisher accounts only (the library refuses anyone else too: library/phase2.sql)
+  if (s.email && !/@pearlfisher\.com$/i.test(s.email)) {
+    authApi("logout", { method: "POST", headers: { Authorization: "Bearer " + s.access_token } }).catch(() => {});
+    authError = s.email + " is not a Pearlfisher account. Sign in with your @pearlfisher.com Google account.";
+    return;
+  }
   keepSession(s);
 };
 // the current access token (refreshed a minute before it runs out); null when signed out or the refresh failed
 async function accessToken() {
   if (!session) return null;
   if (session.expires_at - 60 > Date.now() / 1000) return session.access_token;
-  try {
-    const r = await authApi("token?grant_type=refresh_token", { method: "POST", body: JSON.stringify({ refresh_token: session.refresh_token }) });
-    if (!r.ok) throw new Error(r.status);
-    const j = await r.json();
-    keepSession({ ...session, access_token: j.access_token, refresh_token: j.refresh_token, expires_at: Date.now() / 1000 + (j.expires_in || 3600), email: (j.user && j.user.email) || session.email });
-    return session.access_token;
-  } catch { keepSession(null); showAuth(); return null; }
+  let r;
+  try { r = await authApi("token?grant_type=refresh_token", { method: "POST", body: JSON.stringify({ refresh_token: session.refresh_token }) }); }
+  catch { return null; }                               // (offline: stay signed in; the library is just unreachable for now)
+  if (!r.ok) { keepSession(null); authError = "Your sign-in has run out. Please sign in again."; showAuth(); return null; }
+  const j = await r.json();
+  keepSession({ ...session, access_token: j.access_token, refresh_token: j.refresh_token, expires_at: Date.now() / 1000 + (j.expires_in || 3600), email: (j.user && j.user.email) || session.email });
+  return session.access_token;
 }
+const WEB_ADDRESS = "https://pearlfisherlive.github.io/dieline-designer/";
 function signIn() {
-  if (!AUTH_BASE) return setStatus("This copy of the app has no shared library set.", "err");
-  if (location.protocol === "file:") return setStatus("Sign in needs the Designer opened from its web address (Google cannot sign in to a downloaded file).", "err");
+  if (!AUTH_BASE) { authError = "This copy of the app has no shared library set. Open " + WEB_ADDRESS; return showAuth(); }
+  if (location.protocol === "file:") { authError = "Sign in needs the Designer opened from its web address: " + WEB_ADDRESS; return showAuth(); }
   location.href = AUTH_BASE + "/auth/v1/authorize?provider=google&redirect_to=" + encodeURIComponent(location.origin + location.pathname);
 }
 async function signOut() {
@@ -2473,15 +2495,25 @@ async function signOut() {
   keepSession(null); showAuth();
   if (t) authApi("logout", { method: "POST", headers: { Authorization: "Bearer " + t } }).catch(() => {});
 }
+// signed in: the app, with the account + Sign out in the header. Signed out: the sign-in gate covers everything.
 function showAuth() {
   const b = $("authBtn");
-  if (!AUTH_BASE) { b.classList.add("hide"); return; }
-  b.classList.remove("hide");
-  b.textContent = session ? (session.email || "Signed in") + " · Sign out" : "Sign in with Google";
-  b.title = session ? "Signed in to the shared cutter library. Click to sign out." : "Sign in with your Pearlfisher Google account to use the shared cutter library";
+  b.textContent = (session && session.email || "Signed in") + " · Sign out";
+  b.title = "Signed in to the shared cutter library. Click to sign out.";
+  b.classList.toggle("hide", !session);
+  $("gate").classList.toggle("hide", !!session);
+  $("gateErr").textContent = authError;
+  $("gateErr").classList.toggle("hide", !authError);
+  if (!session && location.protocol === "file:")
+    $("gateText").innerHTML = `This is a downloaded copy. Open the Designer from <a href="${WEB_ADDRESS}" style="color:var(--accent)">${WEB_ADDRESS}</a> and sign in with your Pearlfisher Google account.`;
 }
-$("authBtn").onclick = () => session ? signOut() : signIn();
+$("authBtn").onclick = () => signOut();
+$("gateBtn").onclick = () => signIn();
+// while the gate is up a dropped file must not open in the browser or reach the app
+for (const ev of ["dragover", "drop"]) window.addEventListener(ev, e => { if (!session) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
 await takeSignIn();
+if (session) await accessToken();                    // (a saved sign-in that can no longer be refreshed goes back to the gate)
+showAuth();
 const lib = DielineLibrary.open({ ...(window.__LIBRARY__ || {}), FP, getToken: accessToken });
 let mupdf = null, handle = null, file = null, lastMod = 0, cutterHash = null, reading = false, again = false;
 let dieline = null, ink = null, net0 = null, net = null, fp = null, match = null, nearby = [];
