@@ -3216,20 +3216,22 @@ async function useFile(f) {
   opened(f.name);
   await ensureEngine(); working(`Reading “${f.name}”…`, ""); await readNow(true);
 }
-// Chrome's live picker (it lets the app watch the file for saves) refuses Google Drive for desktop (G:) as "system
-// files" - and the app is only told "cancelled". So a picker closed without a file offers the plain picker at once, and
-// once a designer has used it, Open goes straight to the plain picker (PLAIN, until they pick the live one again).
-const PLAIN = "dieline-designer-plain-picker";
-const usePlain = () => { try { return localStorage.getItem(PLAIN) === "1"; } catch { return false; } };
+// Live updates are the point, so Open ALWAYS tries the live picker first (it lets the app watch the file for saves).
+// Chrome on WINDOWS refuses files whose full path is over 260 characters: Windows hands such a path over as \\?\... and
+// Chrome's blocklist takes that for a device path ("contains system files", Chromium chrome_file_system_access_
+// permission_context.cc MaybeIsLocalUNCPath) - deep job folders on G: often are. The app is only told "cancelled", so a
+// picker closed without a file offers the plain picker (opens once, no live updates). macOS has no such limit and Chrome
+// allows ~/Library/CloudStorage (Google Drive). The planned desktop apps (Windows + Mac) remove the limit altogether.
+try { localStorage.removeItem("dieline-designer-plain-picker"); } catch {}   // (a 2026-12-08 setting that dropped live updates)
 async function choose() {
-  if (canWatch && !usePlain()) {
+  if (canWatch) {
     let h;
     try { [h] = await window.showOpenFilePicker({ types: [{ description: "Illustrator or PDF file", accept: { "application/illustrator": [".ai"], "application/pdf": [".pdf"] } }], excludeAcceptAllOption: false }); }
     catch (e) {
       if (e && e.name !== "AbortError") return chooseOnce();
-      banner(`Didn't open? On <b>Google Drive</b> Chrome won't open the file this way (it says the folder “contains system files”). ` +
-             `<button class="btn" id="bannerOnce">Open it anyway</button> or drag the file onto this window from File Explorer.`);
-      $("bannerOnce").onclick = () => { try { localStorage.setItem(PLAIN, "1"); } catch {} showPickerTip(); chooseOnce(); };
+      banner(`Didn't open? Chrome on Windows can't watch a file whose folder path is very long (over 260 characters) and says it “contains system files”. ` +
+             `<button class="btn" id="bannerOnce">Open it anyway</button> (no live updates: after a save, open it again).`);
+      $("bannerOnce").onclick = () => chooseOnce();
       return;
     }
     return useHandle(h);
@@ -3244,14 +3246,10 @@ function chooseOnce() {
   inp.click();
 }
 function showPickerTip() {
-  if (!canWatch) { $("driveTip").classList.add("hide"); return; }
-  $("driveTip").innerHTML = usePlain()
-    ? `For <b>live updates</b> (the box updates each time you save in Illustrator), drag the file here from File Explorer. ` +
-      `Not on Google Drive? <a href="#" id="liveLink">Use the live picker</a>.`
-    : `File on <b>Google Drive</b> and Chrome says it “contains system files”? Drag the file here from File Explorer, or <a href="#" id="onceLink">open it without live updates</a>.`;
-  const once = $("onceLink"), live = $("liveLink");
-  if (once) once.onclick = e => { e.preventDefault(); e.stopPropagation(); try { localStorage.setItem(PLAIN, "1"); } catch {} showPickerTip(); chooseOnce(); };
-  if (live) live.onclick = e => { e.preventDefault(); e.stopPropagation(); try { localStorage.removeItem(PLAIN); } catch {} showPickerTip(); choose(); };
+  // (only Windows has the long-path limit)
+  if (!canWatch || !/Windows/i.test(navigator.userAgent)) { $("driveTip").classList.add("hide"); return; }
+  $("driveTip").innerHTML = `Chrome says the folder “contains system files”? Its path is too long for Chrome on Windows: <a href="#" id="onceLink">open it without live updates</a>.`;
+  $("onceLink").onclick = e => { e.preventDefault(); e.stopPropagation(); chooseOnce(); };
 }
 // drop a file anywhere on the start screen (Chrome / Edge keep a handle to it, so it is watched for saves too)
 const dz = $("drop");
